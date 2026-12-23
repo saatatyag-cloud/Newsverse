@@ -1,0 +1,28 @@
+name: NEWSVERSE Daily Email Briefing
+
+on:
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  send-briefing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send daily briefing
+        env:
+          RENDER_BRIEFING_URL: ${{ vars.RENDER_BRIEFING_URL }}
+          BRIEFING_CRON_SECRET: ${{ secrets.BRIEFING_CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RENDER_BRIEFING_URL" ] || [ -z "$BRIEFING_CRON_SECRET" ]; then
+            echo "Set RENDER_BRIEFING_URL and BRIEFING_CRON_SECRET in GitHub Actions settings."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: Bearer $BRIEFING_CRON_SECRET" \
+            "$RENDER_BRIEFING_URL/api/admin/send-daily-briefing"
