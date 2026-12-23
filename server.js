@@ -102,8 +102,17 @@ async function getNews({ query, date, category }, res) {
     }
   }
 
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) return res.status(503).json({ error: "The server owner must add the GROQ_API_KEY environment variable." });
+  // Keep multiple credentials for account/key maintenance. Only try another key
+  // for authentication/permission failures; never rotate keys after a quota 429.
+  const apiKeys = [
+    process.env.GROQ_API_KEY,
+    process.env.GROQ_API_KEY_2,
+    process.env.GROQ_API_KEY_3,
+    process.env.GROQ_API_KEY_4,
+    process.env.GROQ_API_KEY_5,
+    process.env.GROQ_API_KEY_6
+  ].filter(Boolean);
+  if (!apiKeys.length) return res.status(503).json({ error: "The server owner must add at least GROQ_API_KEY." });
 
   const task = (async () => {
     const when = date
@@ -136,33 +145,54 @@ Return ONLY valid JSON in this structure:
 }
 Return 6-8 distinct stories. Allowed categories: World, India, Technology, Science, Sports, Business, Entertainment. Never invent facts, publishers, dates, or URLs. Include only stories with a credible source and https URL. Prefer direct article links. If reliable results are limited, return fewer.`;
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: MODEL,
-        messages: [
-          { role: "system", content: "You are a careful, neutral news researcher. Return only the compact JSON requested." },
-          { role: "user", content: prompt }
-        ],
-        tools: [{ type: "browser_search" }],
-        tool_choice: "required",
-        temperature: 0.2,
-        max_completion_tokens: 2500
-      })
+    const requestBody = JSON.stringify({
+      model: MODEL,
+      messages: [
+        { role: "system", content: "You are a careful, neutral news researcher. Return only the compact JSON requested." },
+        { role: "user", content: prompt }
+      ],
+      tools: [{ type: "browser_search" }],
+      tool_choice: "required",
+      temperature: 0.2,
+      max_completion_tokens: 2500
     });
 
-    const raw = await response.text();
+    let response;
     let data;
-    try { data = JSON.parse(raw); }
-    catch { throw Object.assign(new Error("Groq returned an unexpected response. Please try again later."), { status: 502 }); }
+    let lastAuthError;
+    for (const apiKey of apiKeys) {
+      response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${apiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: requestBody
+      });
 
-    if (!response.ok) {
+      const raw = await response.text();
+      try { data = JSON.parse(raw); }
+      catch {
+        throw Object.assign(new Error("Groq returned an unexpected response. Please try again later."), { status: 502 });
+      }
+
+      if (response.ok) break;
+
       const message = data?.error?.message || "Groq could not complete the request.";
-      throw Object.assign(new Error(message), { status: response.status === 429 ? 429 : 502, retryDelayMs: response.status === 429 ? retryDelayMs(message, data) : 0 });
+      if (response.status === 401 || response.status === 403) {
+        lastAuthError = message;
+        continue; // A credential-specific failure may be fixed by another configured key.
+      }
+
+      // A 429 is an organisation/provider quota limit: trying more keys won't help.
+      throw Object.assign(new Error(message), {
+        status: response.status === 429 ? 429 : 502,
+        retryDelayMs: response.status === 429 ? retryDelayMs(message, data) : 0
+      });
+    }
+
+    if (!response?.ok) {
+      throw Object.assign(new Error(lastAuthError || "All configured Groq keys were rejected."), { status: 502 });
     }
 
     const message = data?.choices?.[0]?.message;
