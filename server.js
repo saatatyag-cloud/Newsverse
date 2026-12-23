@@ -17,7 +17,19 @@ const STALE_TTL = 24 * 60 * 60 * 1000;
 const inFlight = new Map();
 const recentRequests = new Map();
 // Pause all new Groq calls after a provider rate-limit response.
-let groqCooldownUntil = 0;
+const keyCooldowns = new Map();
+function keyWaitMs(apiKeys) {
+  const now = Date.now();
+  const waits = apiKeys.map(key => Math.max(0, (keyCooldowns.get(key) || 0) - now));
+  return waits.length ? Math.min(...waits.filter(ms => ms > 0), Infinity) : 0;
+}
+function usableKeys(apiKeys) {
+  const now = Date.now();
+  return apiKeys.filter(key => (keyCooldowns.get(key) || 0) <= now);
+}
+function markKeyLimited(apiKey, delay) {
+  keyCooldowns.set(apiKey, Date.now() + delay);
+}
 
 function retryDelayMs(message, data) {
   const retryAfter = Number(data?.error?.retry_after || data?.retry_after);
@@ -82,10 +94,11 @@ app.get("/api/story", limitRequests, async (req, res) => {
   const cacheKey = title.toLowerCase() + "|" + url;
   const cached = storyDetailsCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return res.json({ ...cached.data, cached: true });
-  if (groqCooldownUntil > Date.now()) {
-    const waitSeconds = Math.ceil((groqCooldownUntil - Date.now()) / 1000);
+  const readyKeys = usableKeys(apiKeys);
+  if (!readyKeys.length) {
+    const waitSeconds = Math.max(1, Math.ceil(keyWaitMs(apiKeys) / 1000));
     res.set("Retry-After", String(waitSeconds));
-    return res.status(429).json({ error: `Groq is temporarily rate-limited. Please try again in about ${Math.ceil(waitSeconds / 60)} minute(s).`, retryAfterSeconds: waitSeconds });
+    return res.status(429).json({ error: `All configured Groq keys are cooling down. Please try again in about ${Math.ceil(waitSeconds / 60)} minute(s).`, retryAfterSeconds: waitSeconds });
   }
   const apiKeys = [
     process.env.GROQ_API_KEY, process.env.GROQ_API_KEY_2, process.env.GROQ_API_KEY_3,
@@ -108,7 +121,7 @@ Return ONLY valid JSON: {"paragraphs":["..."],"keyPoints":["..."],"updated":"...
       max_completion_tokens: 1800
     });
     let response, data, lastAuthError, lastRateLimit;
-    for (const apiKey of apiKeys) {
+    for (const apiKey of readyKeys) {
       response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
@@ -123,6 +136,7 @@ Return ONLY valid JSON: {"paragraphs":["..."],"keyPoints":["..."],"updated":"...
         // Try the next configured credential: it may belong to a separate Groq
         // organisation with its own quota. Same-organisation keys will still 429.
         const delay = retryDelayMs(message, data);
+        markKeyLimited(apiKey, delay);
         lastRateLimit = { message, delay };
         continue;
       }
@@ -130,8 +144,8 @@ Return ONLY valid JSON: {"paragraphs":["..."],"keyPoints":["..."],"updated":"...
     }
     if (!response?.ok) {
       if (lastRateLimit) {
-        groqCooldownUntil = Date.now() + lastRateLimit.delay;
-        throw Object.assign(new Error(`Groq usage limit reached on all available keys. Please try again in about ${Math.ceil(lastRateLimit.delay / 60000)} minute(s).`), { status: 429 });
+        const waitMs = keyWaitMs(apiKeys);
+        throw Object.assign(new Error(`All configured Groq keys are rate-limited. Please try again in about ${Math.ceil(waitMs / 60000)} minute(s).`), { status: 429 });
       }
       throw Object.assign(new Error(lastAuthError || "All configured Groq keys were rejected."), { status: 502 });
     }
@@ -168,14 +182,6 @@ async function getNews({ query, date, category, exclude = "" }, res) {
     return sendCached(res, cached, true);
   }
 
-  // If Groq recently rate-limited this server, avoid repeating requests that cannot succeed.
-  if (groqCooldownUntil > now) {
-    const waitSeconds = Math.ceil((groqCooldownUntil - now) / 1000);
-    if (cached && cached.staleUntil > now) return sendCached(res, cached, false);
-    res.set("Retry-After", String(waitSeconds));
-    return res.status(429).json({ error: `Groq is temporarily rate-limited. Please try again in about ${Math.ceil(waitSeconds / 60)} minute(s).`, retryAfterSeconds: waitSeconds });
-  }
-
   // If several visitors request the same briefing together, make one Groq call.
   if (inFlight.has(key)) {
     try {
@@ -198,6 +204,14 @@ async function getNews({ query, date, category, exclude = "" }, res) {
     process.env.GROQ_API_KEY_6
   ].filter(Boolean);
   if (!apiKeys.length) return res.status(503).json({ error: "The server owner must add at least GROQ_API_KEY." });
+
+  const readyKeys = usableKeys(apiKeys);
+  if (!readyKeys.length) {
+    if (cached && cached.staleUntil > now) return sendCached(res, cached, false);
+    const waitSeconds = Math.max(1, Math.ceil(keyWaitMs(apiKeys) / 1000));
+    res.set("Retry-After", String(waitSeconds));
+    return res.status(429).json({ error: `All configured Groq keys are cooling down. Please try again in about ${Math.ceil(waitSeconds / 60)} minute(s).`, retryAfterSeconds: waitSeconds });
+  }
 
   const task = (async () => {
     const when = date
@@ -249,7 +263,7 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
     let data;
     let lastAuthError;
     let lastRateLimit;
-    for (const apiKey of apiKeys) {
+    for (const apiKey of readyKeys) {
       response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -275,7 +289,9 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
       if (response.status === 429) {
         // A later key may belong to a different Groq organisation and have quota.
         // If all keys share one organisation, each will return 429 and we cool down.
-        lastRateLimit = { message, retryDelayMs: retryDelayMs(message, data) };
+        const delay = retryDelayMs(message, data);
+        markKeyLimited(apiKey, delay);
+        lastRateLimit = { message, retryDelayMs: delay };
         continue;
       }
       throw Object.assign(new Error(message), { status: 502 });
@@ -329,12 +345,11 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
     return res.json({ ...result, cached: false, stale: false });
   } catch (err) {
     console.error("News request failed:", err.message);
-    if (err.status === 429) groqCooldownUntil = Date.now() + (err.retryDelayMs || 60 * 1000);
     if (cached && cached.staleUntil > Date.now()) {
       return sendCached(res, cached, false);
     }
     if (err.status === 429) {
-      const waitSeconds = Math.max(1, Math.ceil((groqCooldownUntil - Date.now()) / 1000));
+      const waitSeconds = Math.max(1, Math.ceil(keyWaitMs(apiKeys) / 1000));
       res.set("Retry-After", String(waitSeconds));
       return res.status(429).json({
         error: `NEWSVERSE has reached Groq's temporary usage limit. Your saved news will remain available when cached; please try again in about ${waitSeconds} seconds.`,
