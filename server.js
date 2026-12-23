@@ -386,8 +386,39 @@ function safeEqual(a, b) {
   const right = Buffer.from(String(b || ""));
   return left.length === right.length && crypto.timingSafeEqual(left, right);
 }
+let cachedAudienceId = process.env.RESEND_AUDIENCE_ID || "";
+let audienceSetupPromise = null;
+async function getAudienceId() {
+  if (cachedAudienceId) return cachedAudienceId;
+  if (audienceSetupPromise) return audienceSetupPromise;
+  audienceSetupPromise = (async () => {
+    const listResponse = await fetch(`${RESEND_API}/audiences?limit=100`, { headers: resendHeaders() });
+    const listData = await listResponse.json().catch(() => ({}));
+    if (!listResponse.ok) throw new Error("Resend could not list audiences. Use a Full access API key.");
+    const existing = (Array.isArray(listData.data) ? listData.data : []).find(item => item.name === "NEWSVERSE Subscribers");
+    if (existing?.id) {
+      cachedAudienceId = existing.id;
+      return cachedAudienceId;
+    }
+    const createResponse = await fetch(`${RESEND_API}/audiences`, {
+      method: "POST", headers: resendHeaders(),
+      body: JSON.stringify({ name: "NEWSVERSE Subscribers" })
+    });
+    const createData = await createResponse.json().catch(() => ({}));
+    if (!createResponse.ok || !createData.id) {
+      throw new Error(String(createData.message || createData.error || "Resend could not create the NEWSVERSE Subscribers audience."));
+    }
+    cachedAudienceId = createData.id;
+    return cachedAudienceId;
+  })();
+  try {
+    return await audienceSetupPromise;
+  } finally {
+    audienceSetupPromise = null;
+  }
+}
 function newsletterConfigReady() {
-  return Boolean(process.env.RESEND_API_KEY && process.env.RESEND_AUDIENCE_ID);
+  return Boolean(process.env.RESEND_API_KEY);
 }
 
 app.post("/api/subscribe", limitRequests, async (req, res) => {
@@ -399,7 +430,8 @@ app.post("/api/subscribe", limitRequests, async (req, res) => {
     return res.status(503).json({ error: "Email subscriptions are being set up. Please try again later." });
   }
   try {
-    const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts`, {
+    const audienceId = await getAudienceId();
+    const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(audienceId)}/contacts`, {
       method: "POST", headers: resendHeaders(),
       body: JSON.stringify({ email, unsubscribed: false })
     });
@@ -428,7 +460,8 @@ app.get("/api/unsubscribe", async (req, res) => {
     return res.status(400).send("This unsubscribe link is invalid or expired.");
   }
   try {
-    const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts/${encodeURIComponent(contactId)}`, {
+    const audienceId = await getAudienceId();
+    const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(audienceId)}/contacts/${encodeURIComponent(contactId)}`, {
       method: "PATCH", headers: resendHeaders(),
       body: JSON.stringify({ unsubscribed: true })
     });
@@ -469,7 +502,8 @@ app.post("/api/admin/send-daily-briefing", async (req, res) => {
     for (let page = 0; page < 20; page++) {
       const query = new URLSearchParams({ limit: "100" });
       if (after) query.set("after", after);
-      const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts?${query}`, {
+      const audienceId = await getAudienceId();
+      const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(audienceId)}/contacts?${query}`, {
         headers: resendHeaders()
       });
       const data = await response.json().catch(() => ({}));
