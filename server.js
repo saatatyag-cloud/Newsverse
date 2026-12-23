@@ -7,6 +7,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const MODEL = "openai/gpt-oss-20b";
 
+app.use(express.json({ limit: "20kb" }));
 app.use(express.static(path.join(__dirname, "public"), { index: false }));
 
 // Shared in-memory cache: one Groq result can serve many visitors.
@@ -369,7 +370,7 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
 // Render filesystem (which may be ephemeral between deploys/restarts).
 const RESEND_API = "https://api.resend.com";
 function resendHeaders() {
-  return { Authorization: \`Bearer \${process.env.RESEND_API_KEY}\`, "Content-Type": "application/json" };
+  return { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" };
 }
 function escapeHtml(value) {
   return String(value || "").replace(/[&<>"']/g, ch => ({
@@ -378,7 +379,7 @@ function escapeHtml(value) {
 }
 function unsubscribeToken(contactId, email) {
   return crypto.createHmac("sha256", process.env.UNSUBSCRIBE_SECRET)
-    .update(\`\${contactId}:\${email.toLowerCase()}\`).digest("hex");
+    .update(`${contactId}:${email.toLowerCase()}`).digest("hex");
 }
 function safeEqual(a, b) {
   const left = Buffer.from(String(a || ""));
@@ -391,14 +392,14 @@ function newsletterConfigReady() {
 
 app.post("/api/subscribe", limitRequests, async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ error: "Enter a valid email address." });
   }
   if (!newsletterConfigReady()) {
     return res.status(503).json({ error: "Email subscriptions are being set up. Please try again later." });
   }
   try {
-    const response = await fetch(\`\${RESEND_API}/audiences/\${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts\`, {
+    const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts`, {
       method: "POST", headers: resendHeaders(),
       body: JSON.stringify({ email, unsubscribed: false })
     });
@@ -427,7 +428,7 @@ app.get("/api/unsubscribe", async (req, res) => {
     return res.status(400).send("This unsubscribe link is invalid or expired.");
   }
   try {
-    const response = await fetch(\`\${RESEND_API}/audiences/\${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts/\${encodeURIComponent(contactId)}\`, {
+    const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts/${encodeURIComponent(contactId)}`, {
       method: "PATCH", headers: resendHeaders(),
       body: JSON.stringify({ unsubscribed: true })
     });
@@ -446,19 +447,19 @@ app.get("/api/unsubscribe", async (req, res) => {
 // Render and GitHub Actions; never put it in browser code or commit it.
 app.post("/api/admin/send-daily-briefing", async (req, res) => {
   const expected = process.env.BRIEFING_CRON_SECRET;
-  const supplied = String(req.get("authorization") || "").replace(/^Bearer\\s+/i, "");
+  const supplied = String(req.get("authorization") || "").replace(/^Bearer\s+/i, "");
   if (!expected || !safeEqual(supplied, expected)) {
     return res.status(401).json({ error: "Unauthorized." });
   }
   if (!newsletterConfigReady() || !process.env.BRIEFING_FROM_EMAIL || !process.env.UNSUBSCRIBE_SECRET) {
     return res.status(503).json({ error: "Newsletter email settings are incomplete." });
   }
-  const siteUrl = String(process.env.PUBLIC_SITE_URL || "").replace(/\\/$/, "");
-  if (!/^https:\\/\\//i.test(siteUrl)) {
+  const siteUrl = String(process.env.PUBLIC_SITE_URL || "").replace(/\/$/, "");
+  if (!/^https:\/\//i.test(siteUrl)) {
     return res.status(503).json({ error: "PUBLIC_SITE_URL must be the HTTPS address of the NEWSVERSE website." });
   }
   try {
-    const newsResponse = await fetch(\`\${siteUrl}/api/news\`);
+    const newsResponse = await fetch(`${siteUrl}/api/news`);
     const briefing = await newsResponse.json();
     if (!newsResponse.ok || !Array.isArray(briefing.articles) || !briefing.articles.length) {
       throw new Error("The latest news briefing is not available.");
@@ -468,7 +469,7 @@ app.post("/api/admin/send-daily-briefing", async (req, res) => {
     for (let page = 0; page < 20; page++) {
       const query = new URLSearchParams({ limit: "100" });
       if (after) query.set("after", after);
-      const response = await fetch(\`\${RESEND_API}/audiences/\${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts?\${query}\`, {
+      const response = await fetch(`${RESEND_API}/audiences/${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts?${query}`, {
         headers: resendHeaders()
       });
       const data = await response.json().catch(() => ({}));
@@ -487,21 +488,21 @@ app.post("/api/admin/send-daily-briefing", async (req, res) => {
       const summary = escapeHtml(article.summary);
       const source = escapeHtml(article.source);
       const category = escapeHtml(article.category);
-      const url = /^https:\\/\\//i.test(article.url || "") ? escapeHtml(article.url) : "";
-      return \`<tr><td style="padding:18px 0;border-bottom:1px solid #e8ebf1"><div style="font-size:11px;color:#16866d;font-weight:bold;text-transform:uppercase;letter-spacing:1px">\${category}</div><h2 style="font:600 18px/1.4 Arial,sans-serif;margin:8px 0;color:#172033">\${index + 1}. \${title}</h2><p style="font:14px/1.65 Arial,sans-serif;color:#596579;margin:0 0 8px">\${summary}</p><a href="\${url}" style="font:12px Arial,sans-serif;color:#315fce;text-decoration:none">Read original source ↗</a><div style="font:11px Arial,sans-serif;color:#7b8495;margin-top:7px">\${source}</div></td></tr>\`;
+      const url = /^https:\/\//i.test(article.url || "") ? escapeHtml(article.url) : "";
+      return `<tr><td style="padding:18px 0;border-bottom:1px solid #e8ebf1"><div style="font-size:11px;color:#16866d;font-weight:bold;text-transform:uppercase;letter-spacing:1px">${category}</div><h2 style="font:600 18px/1.4 Arial,sans-serif;margin:8px 0;color:#172033">${index + 1}. ${title}</h2><p style="font:14px/1.65 Arial,sans-serif;color:#596579;margin:0 0 8px">${summary}</p><a href="${url}" style="font:12px Arial,sans-serif;color:#315fce;text-decoration:none">Read original source ↗</a><div style="font:11px Arial,sans-serif;color:#7b8495;margin-top:7px">${source}</div></td></tr>`;
     }).join("");
     let sent = 0, failed = 0;
     for (const contact of contacts) {
       const token = unsubscribeToken(contact.id, contact.email);
-      const unsubscribeUrl = \`\${siteUrl}/api/unsubscribe?id=\${encodeURIComponent(contact.id)}&email=\${encodeURIComponent(contact.email)}&token=\${token}\`;
-      const html = \`<!doctype html><html><body style="margin:0;background:#f5f7fb;padding:24px 10px"><table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #e8ebf1;border-radius:12px;padding:28px;font-family:Arial,sans-serif"><tr><td><div style="font-size:12px;letter-spacing:2px;color:#315fce;font-weight:bold">NEWSVERSE · DAILY BRIEFING</div><h1 style="font-size:28px;color:#172033;margin:12px 0 4px">The world, in focus.</h1><p style="font-size:13px;color:#667085;margin:0 0 18px">\${escapeHtml(dateLabel)} · Your daily news digest</p><table role="presentation" style="width:100%;border-collapse:collapse">\${articleHtml}</table><p style="font-size:12px;line-height:1.6;color:#7b8495;margin-top:24px">AI-generated summaries may contain mistakes. Follow the original source for important details.</p><p style="font-size:11px;color:#8993a5;border-top:1px solid #e8ebf1;padding-top:16px">You received this because you subscribed to NEWSVERSE. <a href="\${unsubscribeUrl}" style="color:#315fce">Unsubscribe</a>.</p></td></tr></table></body></html>\`;
+      const unsubscribeUrl = `${siteUrl}/api/unsubscribe?id=${encodeURIComponent(contact.id)}&email=${encodeURIComponent(contact.email)}&token=${token}`;
+      const html = `<!doctype html><html><body style="margin:0;background:#f5f7fb;padding:24px 10px"><table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #e8ebf1;border-radius:12px;padding:28px;font-family:Arial,sans-serif"><tr><td><div style="font-size:12px;letter-spacing:2px;color:#315fce;font-weight:bold">NEWSVERSE · DAILY BRIEFING</div><h1 style="font-size:28px;color:#172033;margin:12px 0 4px">The world, in focus.</h1><p style="font-size:13px;color:#667085;margin:0 0 18px">${escapeHtml(dateLabel)} · Your daily news digest</p><table role="presentation" style="width:100%;border-collapse:collapse">${articleHtml}</table><p style="font-size:12px;line-height:1.6;color:#7b8495;margin-top:24px">AI-generated summaries may contain mistakes. Follow the original source for important details.</p><p style="font-size:11px;color:#8993a5;border-top:1px solid #e8ebf1;padding-top:16px">You received this because you subscribed to NEWSVERSE. <a href="${unsubscribeUrl}" style="color:#315fce">Unsubscribe</a>.</p></td></tr></table></body></html>`;
       try {
-        const sendResponse = await fetch(\`\${RESEND_API}/emails\`, {
+        const sendResponse = await fetch(`${RESEND_API}/emails`, {
           method: "POST", headers: resendHeaders(),
           body: JSON.stringify({
             from: process.env.BRIEFING_FROM_EMAIL,
             to: [contact.email],
-            subject: \`NEWSVERSE Daily Briefing — \${dateLabel}\`,
+            subject: `NEWSVERSE Daily Briefing — ${dateLabel}`,
             html
           })
         });
