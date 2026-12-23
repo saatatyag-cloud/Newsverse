@@ -43,6 +43,15 @@
     <section class="section-head"><div><div class="eyebrow">THE DAILY EDITION</div><h2 id="heading">Top stories</h2></div><span id="count"></span></section>
     <div id="status" class="status"><span class="spinner"></span> Searching the web for today's stories…</div>
     <section id="stories" class="stories" aria-live="polite"></section>
+    <section class="newsletter" aria-labelledby="newsletterTitle">
+      <div class="newsletter-copy"><div class="eyebrow">A LITTLE NEWS, EVERY MORNING</div><h2 id="newsletterTitle">Daily briefing to your inbox.</h2><p>Get the top world and India headlines, technology, science, sports and business news every morning at 7:00 AM IST.</p></div>
+      <form id="newsletterForm" class="newsletter-form">
+        <label for="newsletterEmail">Your email address</label>
+        <div class="newsletter-input-row"><input id="newsletterEmail" type="email" name="email" placeholder="you@example.com" autocomplete="email" maxlength="254" required><button type="submit">Subscribe →</button></div>
+        <small>By subscribing, you agree to receive the daily NEWSVERSE email. Unsubscribe anytime.</small>
+        <p id="newsletterStatus" class="newsletter-status" role="status" aria-live="polite"></p>
+      </form>
+    </section>
     <footer><strong>NEWSVERSE</strong><p>Stay curious. Stay informed.</p><small>AI-generated summaries can make mistakes. Check original sources for important details.</small></footer>
   </main>
   <script src="/app.js"></script>
