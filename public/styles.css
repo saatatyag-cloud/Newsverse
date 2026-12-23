@@ -90,3 +90,19 @@ footer small{font-size:12px}
 .story-details li{font-size:13px}
 .detail-label{font-size:10px}
 .detail-disclaimer{font-size:11px}
+
+
+/* Daily newsletter signup */
+.newsletter{display:grid;grid-template-columns:1fr 1fr;gap:32px;align-items:center;margin:58px 0 12px;padding:28px;border:1px solid #e6e9ef;border-radius:16px;background:#f8faff}
+.newsletter-copy h2{font:600 27px/1.2 "Space Grotesk",sans-serif;letter-spacing:-.8px;color:#172033;margin:10px 0}
+.newsletter-copy p{font-size:14px;line-height:1.7;color:#596579;margin:0}
+.newsletter-form label{display:block;font-size:12px;font-weight:700;color:#344054;margin-bottom:8px}
+.newsletter-input-row{display:flex;gap:8px}
+.newsletter-input-row input{min-width:0;flex:1;border:1px solid #dce2ed;border-radius:9px;background:#fff;padding:12px;font:14px "DM Sans",sans-serif;color:#172033}
+.newsletter-input-row button{border:0;border-radius:9px;background:#315fce;color:#fff;padding:0 17px;font:700 13px "DM Sans",sans-serif;white-space:nowrap;cursor:pointer}
+.newsletter-input-row button:disabled{opacity:.6;cursor:wait}
+.newsletter-form small{display:block;margin-top:9px;color:#7b8495;font-size:11px;line-height:1.5}
+.newsletter-status{min-height:18px;margin:8px 0 0;font-size:12px;color:#315fce}
+.newsletter-status.success{color:#16866d}
+.newsletter-status.error{color:#a33131}
+@media(max-width:680px){.newsletter{grid-template-columns:1fr;gap:20px;padding:21px}.newsletter-copy h2{font-size:24px}.newsletter-input-row{flex-direction:column}.newsletter-input-row button{padding:12px}}
