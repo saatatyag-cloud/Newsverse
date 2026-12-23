@@ -107,7 +107,7 @@ Return ONLY valid JSON: {"paragraphs":["..."],"keyPoints":["..."],"updated":"...
       temperature: 0.2,
       max_completion_tokens: 1800
     });
-    let response, data, lastAuthError;
+    let response, data, lastAuthError, lastRateLimit;
     for (const apiKey of apiKeys) {
       response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -120,13 +120,21 @@ Return ONLY valid JSON: {"paragraphs":["..."],"keyPoints":["..."],"updated":"...
       const message = data?.error?.message || "Groq could not complete the request.";
       if (response.status === 401 || response.status === 403) { lastAuthError = message; continue; }
       if (response.status === 429) {
+        // Try the next configured credential: it may belong to a separate Groq
+        // organisation with its own quota. Same-organisation keys will still 429.
         const delay = retryDelayMs(message, data);
-        groqCooldownUntil = Date.now() + delay;
-        throw Object.assign(new Error(`Groq usage limit reached. Please try again in about ${Math.ceil(delay / 60000)} minute(s).`), { status: 429 });
+        lastRateLimit = { message, delay };
+        continue;
       }
       throw Object.assign(new Error(message), { status: 502 });
     }
-    if (!response?.ok) throw Object.assign(new Error(lastAuthError || "All configured Groq keys were rejected."), { status: 502 });
+    if (!response?.ok) {
+      if (lastRateLimit) {
+        groqCooldownUntil = Date.now() + lastRateLimit.delay;
+        throw Object.assign(new Error(`Groq usage limit reached on all available keys. Please try again in about ${Math.ceil(lastRateLimit.delay / 60000)} minute(s).`), { status: 429 });
+      }
+      throw Object.assign(new Error(lastAuthError || "All configured Groq keys were rejected."), { status: 502 });
+    }
     const parsed = parseJson(data?.choices?.[0]?.message?.content || "");
     if (!parsed || !Array.isArray(parsed.paragraphs)) throw Object.assign(new Error("Could not prepare the full news explainer."), { status: 502 });
     const result = {
@@ -240,6 +248,7 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
     let response;
     let data;
     let lastAuthError;
+    let lastRateLimit;
     for (const apiKey of apiKeys) {
       response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -263,15 +272,22 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
         lastAuthError = message;
         continue; // A credential-specific failure may be fixed by another configured key.
       }
-
-      // A 429 is an organisation/provider quota limit: trying more keys won't help.
-      throw Object.assign(new Error(message), {
-        status: response.status === 429 ? 429 : 502,
-        retryDelayMs: response.status === 429 ? retryDelayMs(message, data) : 0
-      });
+      if (response.status === 429) {
+        // A later key may belong to a different Groq organisation and have quota.
+        // If all keys share one organisation, each will return 429 and we cool down.
+        lastRateLimit = { message, retryDelayMs: retryDelayMs(message, data) };
+        continue;
+      }
+      throw Object.assign(new Error(message), { status: 502 });
     }
 
     if (!response?.ok) {
+      if (lastRateLimit) {
+        throw Object.assign(new Error(lastRateLimit.message || "All configured Groq keys are rate-limited."), {
+          status: 429,
+          retryDelayMs: lastRateLimit.retryDelayMs
+        });
+      }
       throw Object.assign(new Error(lastAuthError || "All configured Groq keys were rejected."), { status: 502 });
     }
 
