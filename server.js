@@ -70,6 +70,78 @@ app.get("/api/more", limitRequests, (req, res) => {
   return getNews({ query: "Find additional recent stories that are different from the stories already shown", date: "", category: "all", exclude }, res);
 });
 
+
+const storyDetailsCache = new Map();
+app.get("/api/story", limitRequests, async (req, res) => {
+  const title = String(req.query.title || "").slice(0, 220).trim();
+  const source = String(req.query.source || "").slice(0, 100).trim();
+  const url = String(req.query.url || "").slice(0, 700).trim();
+  if (!title || !/^https:\/\//i.test(url)) {
+    return res.status(400).json({ error: "A valid story title and source URL are required." });
+  }
+  const cacheKey = title.toLowerCase() + "|" + url;
+  const cached = storyDetailsCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return res.json({ ...cached.data, cached: true });
+  if (groqCooldownUntil > Date.now()) {
+    const waitSeconds = Math.ceil((groqCooldownUntil - Date.now()) / 1000);
+    res.set("Retry-After", String(waitSeconds));
+    return res.status(429).json({ error: `Groq is temporarily rate-limited. Please try again in about ${Math.ceil(waitSeconds / 60)} minute(s).`, retryAfterSeconds: waitSeconds });
+  }
+  const apiKeys = [
+    process.env.GROQ_API_KEY, process.env.GROQ_API_KEY_2, process.env.GROQ_API_KEY_3,
+    process.env.GROQ_API_KEY_4, process.env.GROQ_API_KEY_5, process.env.GROQ_API_KEY_6
+  ].filter(Boolean);
+  if (!apiKeys.length) return res.status(503).json({ error: "The news service is not configured." });
+  try {
+    const prompt = `Research this news story using browser search: "${title}" from ${source}. Original source link: ${url}.
+Write a detailed but concise news explainer in your own words. Do not copy the publisher's article or reproduce copyrighted text. Do not invent facts. Use 3 to 5 short paragraphs and 3 key points. Clearly distinguish confirmed facts from uncertainty. Include relevant context and why it matters. If you cannot verify details, say so.
+Return ONLY valid JSON: {"paragraphs":["..."],"keyPoints":["..."],"updated":"..."}.`;
+    const body = JSON.stringify({
+      model: MODEL,
+      messages: [
+        { role: "system", content: "You are a careful, neutral news explainer. Search for reliable reporting and write original summaries, never reproduce full articles." },
+        { role: "user", content: prompt }
+      ],
+      tools: [{ type: "browser_search" }],
+      tool_choice: "required",
+      temperature: 0.2,
+      max_completion_tokens: 1800
+    });
+    let response, data, lastAuthError;
+    for (const apiKey of apiKeys) {
+      response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body
+      });
+      const raw = await response.text();
+      try { data = JSON.parse(raw); } catch { throw Object.assign(new Error("Groq returned an unexpected response."), { status: 502 }); }
+      if (response.ok) break;
+      const message = data?.error?.message || "Groq could not complete the request.";
+      if (response.status === 401 || response.status === 403) { lastAuthError = message; continue; }
+      if (response.status === 429) {
+        const delay = retryDelayMs(message, data);
+        groqCooldownUntil = Date.now() + delay;
+        throw Object.assign(new Error(`Groq usage limit reached. Please try again in about ${Math.ceil(delay / 60000)} minute(s).`), { status: 429 });
+      }
+      throw Object.assign(new Error(message), { status: 502 });
+    }
+    if (!response?.ok) throw Object.assign(new Error(lastAuthError || "All configured Groq keys were rejected."), { status: 502 });
+    const parsed = parseJson(data?.choices?.[0]?.message?.content || "");
+    if (!parsed || !Array.isArray(parsed.paragraphs)) throw Object.assign(new Error("Could not prepare the full news explainer."), { status: 502 });
+    const result = {
+      paragraphs: parsed.paragraphs.filter(x => typeof x === "string").slice(0, 5).map(x => x.slice(0, 1200)),
+      keyPoints: Array.isArray(parsed.keyPoints) ? parsed.keyPoints.filter(x => typeof x === "string").slice(0, 3).map(x => x.slice(0, 300)) : [],
+      updated: String(parsed.updated || new Date().toLocaleString()).slice(0, 100)
+    };
+    storyDetailsCache.set(cacheKey, { data: result, expiresAt: Date.now() + 30 * 60 * 1000 });
+    return res.json(result);
+  } catch (err) {
+    console.error("Story detail request failed:", err.message);
+    return res.status(err.status || 502).json({ error: err.message || "Could not load this story." });
+  }
+});
+
 app.get("/api/search", limitRequests, (req, res) => {
   const query = String(req.query.q || "").slice(0, 180).trim();
   const date = String(req.query.date || "").slice(0, 10);
