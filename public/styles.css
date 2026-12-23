@@ -67,3 +67,26 @@ footer small{color:#8993a5}
 .detail-loading,.detail-error{color:#667085!important;font-size:12px!important}
 .detail-disclaimer{display:block;border-top:1px solid #e2e7f0;padding-top:11px;color:#7b8495;font-size:10px;line-height:1.6}
 @media(max-width:420px){.story-foot{flex-wrap:wrap}.story-foot a{margin-left:auto}}
+
+
+/* Slightly larger text for easier reading */
+.eyebrow{font-size:12px}
+.live{font-size:11px}
+.hero p{font-size:16px}
+.date-line{font-size:13px}
+.search-box input{font-size:15px}
+.search-box small{font-size:12px}
+.categories button{font-size:13px}
+.section-head>span{font-size:11px}
+.status{font-size:14px}
+.tag,.top-tag{font-size:10px}
+.story p{font-size:14px;line-height:1.75}
+.source{font-size:11px}
+.story-foot a,.read-more{font-size:12px}
+.more-note{font-size:13px}
+footer{font-size:12px}
+footer small{font-size:12px}
+.story-details p{font-size:14px}
+.story-details li{font-size:13px}
+.detail-label{font-size:10px}
+.detail-disclaimer{font-size:11px}
