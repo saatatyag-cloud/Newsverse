@@ -9,6 +9,7 @@ const categoryNav = document.getElementById("categories");
 let articles = [];
 let category = "all";
 let lastRequest = { mode: "latest", q: "", date: "" };
+let loadingMore = false;
 
 document.getElementById("today").textContent =
   new Intl.DateTimeFormat(undefined, { weekday:"long", month:"long", day:"numeric", year:"numeric" }).format(new Date());
@@ -32,10 +33,46 @@ function showError(message) {
   box.textContent = message;
   const retry = document.createElement("button");
   retry.textContent = " Try again";
-  retry.style.cssText = "margin-left:10px;padding:7px 11px;border-radius:7px;border:1px solid #ffffff55;background:transparent;color:white;cursor:pointer";
   retry.addEventListener("click", () => runRequest(lastRequest));
   box.appendChild(retry);
   grid.appendChild(box);
+}
+function makeCard(a, index) {
+  const card = document.createElement("article");
+  card.className = "story";
+  card.style.animationDelay = `${Math.min(index * 35, 280)}ms`;
+  const meta = document.createElement("div");
+  meta.className = "story-meta";
+  const tag = document.createElement("span");
+  tag.className = "tag";
+  tag.textContent = a.category || "News";
+  meta.appendChild(tag);
+  if (a.importance === "top") {
+    const badge = document.createElement("span");
+    badge.className = "top-tag";
+    badge.textContent = "✦ TOP STORY";
+    meta.appendChild(badge);
+  }
+  const title = document.createElement("h3");
+  title.textContent = a.title;
+  const summary = document.createElement("p");
+  summary.textContent = a.summary;
+  const foot = document.createElement("div");
+  foot.className = "story-foot";
+  const source = document.createElement("span");
+  source.className = "source";
+  const strong = document.createElement("strong");
+  strong.textContent = a.source || "Source";
+  source.appendChild(strong);
+  if (a.published) source.append(` · ${a.published}`);
+  const link = document.createElement("a");
+  link.href = a.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = "Read source ↗";
+  foot.append(source, link);
+  card.append(meta, title, summary, foot);
+  return card;
 }
 function render() {
   statusBox.hidden = true;
@@ -49,47 +86,20 @@ function render() {
     grid.appendChild(empty);
     return;
   }
-  visible.forEach((a, index) => {
-    const card = document.createElement("article");
-    card.className = "story";
-    card.style.animationDelay = `${Math.min(index * 40, 320)}ms`;
-    const meta = document.createElement("div");
-    meta.className = "story-meta";
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = a.category || "News";
-    meta.appendChild(tag);
-    if (a.importance === "top") {
-      const badge = document.createElement("span");
-      badge.className = "top-tag";
-      badge.textContent = "✦ TOP STORY";
-      meta.appendChild(badge);
-    }
-    const title = document.createElement("h3");
-    title.textContent = a.title;
-    const summary = document.createElement("p");
-    summary.textContent = a.summary;
-    const foot = document.createElement("div");
-    foot.className = "story-foot";
-    const source = document.createElement("span");
-    source.className = "source";
-    const strong = document.createElement("strong");
-    strong.textContent = a.source || "Source";
-    source.appendChild(strong);
-    if (a.published) source.append(` · ${a.published}`);
-    const link = document.createElement("a");
-    link.href = a.url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = "Read source ↗";
-    foot.append(source, link);
-    card.append(meta, title, summary, foot);
-    grid.appendChild(card);
-  });
+  visible.forEach((a, index) => grid.appendChild(makeCard(a, index)));
+  const moreWrap = document.createElement("div");
+  moreWrap.className = "more-wrap";
+  const more = document.createElement("button");
+  more.className = "more-button";
+  more.disabled = loadingMore;
+  more.textContent = loadingMore ? "Finding more stories…" : "More news ↓";
+  more.addEventListener("click", loadMore);
+  moreWrap.appendChild(more);
+  grid.appendChild(moreWrap);
 }
 async function runRequest(request) {
   lastRequest = request;
-  loading(request.mode === "latest" ? "Searching the web for today's stories…" :
+  loading(request.mode === "latest" ? "Getting the latest news briefing…" :
     request.date ? `Looking for news around ${request.date}…` : "Searching for matching stories…");
   try {
     const params = new URLSearchParams();
@@ -97,7 +107,7 @@ async function runRequest(request) {
     if (request.date) params.set("date", request.date);
     if (category !== "all") params.set("category", category);
     const endpoint = request.mode === "latest" ? "/api/news" : `/api/search?${params}`;
-    const response = await fetch(endpoint);
+    const response = await fetch(endpoint, { cache: "no-store" });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "The news service returned an error.");
     articles = Array.isArray(data.articles) ? data.articles : [];
@@ -105,6 +115,35 @@ async function runRequest(request) {
     heading.textContent = request.date ? "Stories from your date" : request.q ? "Search results" : "Top stories";
     render();
   } catch (err) { showError(err.message || "Something went wrong."); }
+}
+async function loadMore() {
+  if (loadingMore) return;
+  loadingMore = true;
+  render();
+  try {
+    const exclude = articles.map(a => a.title).join(" | ").slice(0, 1800);
+    const response = await fetch(`/api/more?exclude=${encodeURIComponent(exclude)}`, { cache: "no-store" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load more news.");
+    const known = new Set(articles.map(a => a.title.toLowerCase()));
+    const fresh = (data.articles || []).filter(a => !known.has(String(a.title).toLowerCase()));
+    articles = articles.concat(fresh);
+    if (data.updated) updated.textContent = `More stories checked ${data.updated}`;
+    if (!fresh.length) {
+      const note = document.createElement("p");
+      note.className = "more-note";
+      note.textContent = "No additional distinct stories were found right now. Try again later.";
+      grid.appendChild(note);
+    }
+  } catch (err) {
+    const note = document.createElement("p");
+    note.className = "more-note";
+    note.textContent = err.message || "Could not load more news.";
+    grid.appendChild(note);
+  } finally {
+    loadingMore = false;
+    render();
+  }
 }
 function setCategory(next) {
   category = next;
@@ -127,4 +166,6 @@ document.getElementById("searchForm").addEventListener("submit", e => {
   runRequest({ mode: "search", q, date });
 });
 document.getElementById("refresh").addEventListener("click", () => runRequest(lastRequest));
+// Every visit requests a fresh briefing from the server; server-side caching prevents
+// unnecessary repeated Groq calls and protects the free-tier quota.
 runRequest({ mode: "latest", q: "", date: "" });
