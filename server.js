@@ -1,6 +1,7 @@
 require("dotenv").config();
 const express = require("express");
 const path = require("path");
+const crypto = require("crypto");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -94,17 +95,17 @@ app.get("/api/story", limitRequests, async (req, res) => {
   const cacheKey = title.toLowerCase() + "|" + url;
   const cached = storyDetailsCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return res.json({ ...cached.data, cached: true });
+  const apiKeys = [
+    process.env.GROQ_API_KEY, process.env.GROQ_API_KEY_2, process.env.GROQ_API_KEY_3,
+    process.env.GROQ_API_KEY_4, process.env.GROQ_API_KEY_5, process.env.GROQ_API_KEY_6
+  ].filter(Boolean);
+  if (!apiKeys.length) return res.status(503).json({ error: "The news service is not configured." });
   const readyKeys = usableKeys(apiKeys);
   if (!readyKeys.length) {
     const waitSeconds = Math.max(1, Math.ceil(keyWaitMs(apiKeys) / 1000));
     res.set("Retry-After", String(waitSeconds));
     return res.status(429).json({ error: `All configured Groq keys are cooling down. Please try again in about ${Math.ceil(waitSeconds / 60)} minute(s).`, retryAfterSeconds: waitSeconds });
   }
-  const apiKeys = [
-    process.env.GROQ_API_KEY, process.env.GROQ_API_KEY_2, process.env.GROQ_API_KEY_3,
-    process.env.GROQ_API_KEY_4, process.env.GROQ_API_KEY_5, process.env.GROQ_API_KEY_6
-  ].filter(Boolean);
-  if (!apiKeys.length) return res.status(503).json({ error: "The news service is not configured." });
   try {
     const prompt = `Research this news story using browser search: "${title}" from ${source}. Original source link: ${url}.
 Write a detailed but concise news explainer in your own words. Do not copy the publisher's article or reproduce copyrighted text. Do not invent facts. Use 3 to 5 short paragraphs and 3 key points. Clearly distinguish confirmed facts from uncertainty. Include relevant context and why it matters. If you cannot verify details, say so.
@@ -361,6 +362,166 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
     inFlight.delete(key);
   }
 }
+
+
+
+// Newsletter subscriptions are stored in a Resend Audience, not on the
+// Render filesystem (which may be ephemeral between deploys/restarts).
+const RESEND_API = "https://api.resend.com";
+function resendHeaders() {
+  return { Authorization: \`Bearer \${process.env.RESEND_API_KEY}\`, "Content-Type": "application/json" };
+}
+function escapeHtml(value) {
+  return String(value || "").replace(/[&<>"']/g, ch => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
+function unsubscribeToken(contactId, email) {
+  return crypto.createHmac("sha256", process.env.UNSUBSCRIBE_SECRET)
+    .update(\`\${contactId}:\${email.toLowerCase()}\`).digest("hex");
+}
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a || ""));
+  const right = Buffer.from(String(b || ""));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+function newsletterConfigReady() {
+  return Boolean(process.env.RESEND_API_KEY && process.env.RESEND_AUDIENCE_ID);
+}
+
+app.post("/api/subscribe", limitRequests, async (req, res) => {
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+    return res.status(400).json({ error: "Enter a valid email address." });
+  }
+  if (!newsletterConfigReady()) {
+    return res.status(503).json({ error: "Email subscriptions are being set up. Please try again later." });
+  }
+  try {
+    const response = await fetch(\`\${RESEND_API}/audiences/\${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts\`, {
+      method: "POST", headers: resendHeaders(),
+      body: JSON.stringify({ email, unsubscribed: false })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const message = String(data.message || data.error || "");
+      if (/already exists|already been taken/i.test(message)) {
+        return res.json({ message: "This email is already subscribed to the daily briefing." });
+      }
+      console.error("Newsletter subscription failed:", response.status, message);
+      return res.status(502).json({ error: "We couldn't subscribe this address right now. Please try again later." });
+    }
+    return res.status(201).json({ message: "You're subscribed! Your first NEWSVERSE briefing will arrive at the next scheduled send." });
+  } catch (err) {
+    console.error("Newsletter subscription request failed:", err.message);
+    return res.status(502).json({ error: "The email service is temporarily unavailable." });
+  }
+});
+
+app.get("/api/unsubscribe", async (req, res) => {
+  const contactId = String(req.query.id || "").slice(0, 120);
+  const email = String(req.query.email || "").trim().toLowerCase().slice(0, 254);
+  const token = String(req.query.token || "").slice(0, 128);
+  if (!contactId || !email || !token || !process.env.UNSUBSCRIBE_SECRET || !newsletterConfigReady()
+      || !safeEqual(token, unsubscribeToken(contactId, email))) {
+    return res.status(400).send("This unsubscribe link is invalid or expired.");
+  }
+  try {
+    const response = await fetch(\`\${RESEND_API}/audiences/\${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts/\${encodeURIComponent(contactId)}\`, {
+      method: "PATCH", headers: resendHeaders(),
+      body: JSON.stringify({ unsubscribed: true })
+    });
+    if (!response.ok) {
+      console.error("Newsletter unsubscribe failed:", response.status);
+      return res.status(502).send("We couldn't process your request right now. Please try again later.");
+    }
+    return res.send("<main style='font:16px Arial;max-width:560px;margin:12vh auto;padding:24px;color:#172033'><h1>You're unsubscribed</h1><p>You won't receive future NEWSVERSE daily briefings at this address.</p></main>");
+  } catch (err) {
+    console.error("Newsletter unsubscribe request failed:", err.message);
+    return res.status(502).send("The email service is temporarily unavailable. Please try again later.");
+  }
+});
+
+// Called by the scheduled GitHub Action. The secret must be configured in
+// Render and GitHub Actions; never put it in browser code or commit it.
+app.post("/api/admin/send-daily-briefing", async (req, res) => {
+  const expected = process.env.BRIEFING_CRON_SECRET;
+  const supplied = String(req.get("authorization") || "").replace(/^Bearer\\s+/i, "");
+  if (!expected || !safeEqual(supplied, expected)) {
+    return res.status(401).json({ error: "Unauthorized." });
+  }
+  if (!newsletterConfigReady() || !process.env.BRIEFING_FROM_EMAIL || !process.env.UNSUBSCRIBE_SECRET) {
+    return res.status(503).json({ error: "Newsletter email settings are incomplete." });
+  }
+  const siteUrl = String(process.env.PUBLIC_SITE_URL || "").replace(/\\/$/, "");
+  if (!/^https:\\/\\//i.test(siteUrl)) {
+    return res.status(503).json({ error: "PUBLIC_SITE_URL must be the HTTPS address of the NEWSVERSE website." });
+  }
+  try {
+    const newsResponse = await fetch(\`\${siteUrl}/api/news\`);
+    const briefing = await newsResponse.json();
+    if (!newsResponse.ok || !Array.isArray(briefing.articles) || !briefing.articles.length) {
+      throw new Error("The latest news briefing is not available.");
+    }
+    let contacts = [];
+    let after = "";
+    for (let page = 0; page < 20; page++) {
+      const query = new URLSearchParams({ limit: "100" });
+      if (after) query.set("after", after);
+      const response = await fetch(\`\${RESEND_API}/audiences/\${encodeURIComponent(process.env.RESEND_AUDIENCE_ID)}/contacts?\${query}\`, {
+        headers: resendHeaders()
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error("Could not retrieve newsletter subscribers from the email service.");
+      const batch = Array.isArray(data.data) ? data.data : [];
+      contacts.push(...batch.filter(contact => contact.email && contact.id && !contact.unsubscribed));
+      if (!data.has_more || !batch.length) break;
+      after = batch[batch.length - 1].id;
+    }
+
+    const dateLabel = new Date().toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric"
+    });
+    const articleHtml = briefing.articles.map((article, index) => {
+      const title = escapeHtml(article.title);
+      const summary = escapeHtml(article.summary);
+      const source = escapeHtml(article.source);
+      const category = escapeHtml(article.category);
+      const url = /^https:\\/\\//i.test(article.url || "") ? escapeHtml(article.url) : "";
+      return \`<tr><td style="padding:18px 0;border-bottom:1px solid #e8ebf1"><div style="font-size:11px;color:#16866d;font-weight:bold;text-transform:uppercase;letter-spacing:1px">\${category}</div><h2 style="font:600 18px/1.4 Arial,sans-serif;margin:8px 0;color:#172033">\${index + 1}. \${title}</h2><p style="font:14px/1.65 Arial,sans-serif;color:#596579;margin:0 0 8px">\${summary}</p><a href="\${url}" style="font:12px Arial,sans-serif;color:#315fce;text-decoration:none">Read original source ↗</a><div style="font:11px Arial,sans-serif;color:#7b8495;margin-top:7px">\${source}</div></td></tr>\`;
+    }).join("");
+    let sent = 0, failed = 0;
+    for (const contact of contacts) {
+      const token = unsubscribeToken(contact.id, contact.email);
+      const unsubscribeUrl = \`\${siteUrl}/api/unsubscribe?id=\${encodeURIComponent(contact.id)}&email=\${encodeURIComponent(contact.email)}&token=\${token}\`;
+      const html = \`<!doctype html><html><body style="margin:0;background:#f5f7fb;padding:24px 10px"><table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #e8ebf1;border-radius:12px;padding:28px;font-family:Arial,sans-serif"><tr><td><div style="font-size:12px;letter-spacing:2px;color:#315fce;font-weight:bold">NEWSVERSE · DAILY BRIEFING</div><h1 style="font-size:28px;color:#172033;margin:12px 0 4px">The world, in focus.</h1><p style="font-size:13px;color:#667085;margin:0 0 18px">\${escapeHtml(dateLabel)} · Your daily news digest</p><table role="presentation" style="width:100%;border-collapse:collapse">\${articleHtml}</table><p style="font-size:12px;line-height:1.6;color:#7b8495;margin-top:24px">AI-generated summaries may contain mistakes. Follow the original source for important details.</p><p style="font-size:11px;color:#8993a5;border-top:1px solid #e8ebf1;padding-top:16px">You received this because you subscribed to NEWSVERSE. <a href="\${unsubscribeUrl}" style="color:#315fce">Unsubscribe</a>.</p></td></tr></table></body></html>\`;
+      try {
+        const sendResponse = await fetch(\`\${RESEND_API}/emails\`, {
+          method: "POST", headers: resendHeaders(),
+          body: JSON.stringify({
+            from: process.env.BRIEFING_FROM_EMAIL,
+            to: [contact.email],
+            subject: \`NEWSVERSE Daily Briefing — \${dateLabel}\`,
+            html
+          })
+        });
+        if (sendResponse.ok) sent++;
+        else {
+          failed++;
+          const errorData = await sendResponse.json().catch(() => ({}));
+          console.error("Briefing email send failed:", sendResponse.status, errorData.message || errorData.error || "Unknown error");
+        }
+      } catch (err) {
+        failed++;
+        console.error("Briefing email send failed:", err.message);
+      }
+    }
+    return res.json({ ok: true, subscribers: contacts.length, sent, failed, date: dateLabel });
+  } catch (err) {
+    console.error("Daily briefing job failed:", err.message);
+    return res.status(502).json({ error: err.message || "Could not send the daily briefing." });
+  }
+});
 
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 app.listen(PORT, () => console.log(`NEWSVERSE running at http://localhost:${PORT}`));
