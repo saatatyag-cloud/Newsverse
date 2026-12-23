@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101522">
+  <meta name="description" content="NEWSVERSE — the stories shaping today, gathered in one place.">
+  <title>NEWSVERSE — The world, in focus</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="glow glow-a"></div><div class="glow glow-b"></div>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-icon">N</span>NEWS<span class="brand-muted">VERSE</span></a>
+    <div class="live"><i></i> LIVE BRIEFING <button id="refresh" title="Refresh news" aria-label="Refresh news">↻</button></div>
+  </header>
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">YOUR WORLD, UPDATED</div>
+      <h1>The world,<br><span>in focus.</span></h1>
+      <p>The stories shaping today, gathered and summarised in one place.</p>
+      <div class="date-line"><span id="today"></span><b>·</b><span id="updated">Loading the latest briefing…</span></div>
+    </section>
+    <section class="search-box">
+      <form id="searchForm">
+        <span class="search-symbol">⌕</span>
+        <input id="query" type="search" placeholder="Search a topic, person, event…" autocomplete="off">
+        <input id="date" type="date" aria-label="Search news by date">
+        <button type="submit">Search <span>→</span></button>
+      </form>
+      <small>Explore a topic or choose a date to look back at older coverage.</small>
+    </section>
+    <nav id="categories" class="categories" aria-label="News categories">
+      <button class="selected" data-category="all">For you</button>
+      <button data-category="World">World</button><button data-category="India">India</button>
+      <button data-category="Technology">Technology</button><button data-category="Science">Science</button>
+      <button data-category="Sports">Sports</button><button data-category="Business">Business</button>
+      <button data-category="Entertainment">Entertainment</button>
+    </nav>
+    <section class="section-head"><div><div class="eyebrow">THE DAILY EDITION</div><h2 id="heading">Top stories</h2></div><span id="count"></span></section>
+    <div id="status" class="status"><span class="spinner"></span> Searching the web for today's stories…</div>
+    <section id="stories" class="stories" aria-live="polite"></section>
+    <footer><strong>NEWSVERSE</strong><p>Stay curious. Stay informed.</p><small>AI-generated summaries can make mistakes. Check original sources for important details.</small></footer>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
