@@ -1,0 +1,10 @@
+{
+  "name": "newsverse",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Live AI-assisted news dashboard powered by Groq Browser Search",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "dotenv": "^16.4.7", "express": "^4.21.2" }
+}
