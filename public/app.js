@@ -242,3 +242,35 @@ document.getElementById("refresh").addEventListener("click", () => runRequest(la
 // Every visit requests a fresh briefing from the server; server-side caching prevents
 // unnecessary repeated Groq calls and protects the free-tier quota.
 runRequest({ mode: "latest", q: "", date: "" });
+
+
+// Daily email newsletter signup.
+const newsletterForm = document.getElementById("newsletterForm");
+if (newsletterForm) {
+  const newsletterStatus = document.getElementById("newsletterStatus");
+  const newsletterButton = newsletterForm.querySelector("button");
+  newsletterForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    const email = document.getElementById("newsletterEmail").value.trim();
+    newsletterStatus.textContent = "Adding your subscription…";
+    newsletterStatus.className = "newsletter-status";
+    newsletterButton.disabled = true;
+    try {
+      const response = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not subscribe right now.");
+      newsletterStatus.textContent = data.message || "You're subscribed!";
+      newsletterStatus.classList.add("success");
+      newsletterForm.reset();
+    } catch (error) {
+      newsletterStatus.textContent = error.message || "Could not subscribe right now.";
+      newsletterStatus.classList.add("error");
+    } finally {
+      newsletterButton.disabled = false;
+    }
+  });
+}
