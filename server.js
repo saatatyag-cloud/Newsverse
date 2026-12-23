@@ -5,14 +5,25 @@ const path = require("path");
 const app = express();
 const PORT = process.env.PORT || 3000;
 const MODEL = "openai/gpt-oss-20b";
-app.use(express.static(path.join(__dirname, "public")));
 
+app.use(express.static(path.join(__dirname, "public"), { index: false }));
+
+// Shared in-memory cache: one Groq result can serve many visitors.
+// Latest briefings stay fresh for 20 minutes; searches for 10 minutes.
+const newsCache = new Map();
+const CACHE_TTL = 20 * 60 * 1000;
+const SEARCH_CACHE_TTL = 10 * 60 * 1000;
+const STALE_TTL = 24 * 60 * 60 * 1000;
+const inFlight = new Map();
 const recentRequests = new Map();
+
 function limitRequests(req, res, next) {
   const ip = req.ip || "unknown";
   const now = Date.now();
   const recent = (recentRequests.get(ip) || []).filter(t => now - t < 60 * 60 * 1000);
-  if (recent.length >= 25) return res.status(429).json({ error: "Too many requests. Please wait before trying again." });
+  if (recent.length >= 25) {
+    return res.status(429).json({ error: "Too many requests. Please wait before trying again." });
+  }
   recent.push(now);
   recentRequests.set(ip, recent);
   next();
@@ -29,6 +40,15 @@ function parseJson(text) {
   return null;
 }
 
+function cacheKey({ query, date, category }) {
+  return [query.toLowerCase(), date, category.toLowerCase()].join("|");
+}
+
+function sendCached(res, entry, cached = true) {
+  res.set("X-NEWSVERSE-CACHE", cached ? "HIT" : "STALE");
+  return res.json({ ...entry.data, cached, stale: !cached });
+}
+
 app.get("/api/news", limitRequests, (req, res) =>
   getNews({ query: "", date: "", category: "all" }, res));
 
@@ -41,29 +61,50 @@ app.get("/api/search", limitRequests, (req, res) => {
 });
 
 async function getNews({ query, date, category }, res) {
+  const request = { query, date, category };
+  const key = cacheKey(request);
+  const now = Date.now();
+  const cached = newsCache.get(key);
+
+  if (cached && cached.expiresAt > now) {
+    return sendCached(res, cached, true);
+  }
+
+  // If several visitors request the same briefing together, make one Groq call.
+  if (inFlight.has(key)) {
+    try {
+      const data = await inFlight.get(key);
+      return res.json({ ...data, cached: true, stale: false });
+    } catch (err) {
+      if (cached && cached.staleUntil > Date.now()) return sendCached(res, cached, false);
+      return res.status(err.status || 502).json({ error: err.message || "Groq could not complete the request." });
+    }
+  }
+
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) return res.status(503).json({ error: "The server owner must add the GROQ_API_KEY environment variable." });
 
-  const when = date
-    ? `Find news published on or around ${date}. Clearly label any result outside that date.`
-    : "Find the latest available news from today and the previous 24 hours.";
-  const topic = query
-    ? `Search for news specifically about: "${query}".`
-    : "Find important current news across major topics.";
-  const categoryPrompt = category !== "all"
-    ? `Prioritize the ${category} category.`
-    : "Cover World, India, Technology, Science, Sports, Business, and Entertainment.";
+  const task = (async () => {
+    const when = date
+      ? `Find news published on or around ${date}. Clearly label any result outside that date.`
+      : "Find the latest available news from today and the previous 24 hours.";
+    const topic = query
+      ? `Search for news specifically about: "${query}".`
+      : "Find the most important current news across major topics.";
+    const categoryPrompt = category !== "all"
+      ? `Prioritize the ${category} category.`
+      : "Cover World, India, Technology, Science, Sports, Business, and Entertainment.";
 
-  const prompt = `You are NEWSVERSE's neutral news research assistant. Use browser search to find real, current reporting from credible publishers. ${when} ${topic} ${categoryPrompt}
+    const prompt = `You are NEWSVERSE's neutral news research assistant. Use browser search to find real, current reporting from credible publishers. ${when} ${topic} ${categoryPrompt}
 
-Return ONLY valid JSON, no markdown, in exactly this structure:
+Return ONLY valid JSON in this structure:
 {
   "headline": "Short briefing headline",
   "updated": "Human-readable date or date range",
   "articles": [
     {
       "title": "Factual headline",
-      "summary": "A neutral 2-3 sentence summary in original wording.",
+      "summary": "One concise neutral sentence in original wording.",
       "category": "World",
       "source": "Publisher name",
       "url": "Full https URL to the original story",
@@ -72,9 +113,8 @@ Return ONLY valid JSON, no markdown, in exactly this structure:
     }
   ]
 }
-Use 8-12 distinct stories if reliable results allow. Allowed categories: World, India, Technology, Science, Sports, Business, Entertainment. Never invent facts, publishers, dates, or URLs. Include only stories with a credible source and https URL. Prefer direct article links. If results are limited, return fewer.`;
+Return 6-8 distinct stories. Allowed categories: World, India, Technology, Science, Sports, Business, Entertainment. Never invent facts, publishers, dates, or URLs. Include only stories with a credible source and https URL. Prefer direct article links. If reliable results are limited, return fewer.`;
 
-  try {
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: {
@@ -84,37 +124,41 @@ Use 8-12 distinct stories if reliable results allow. Allowed categories: World, 
       body: JSON.stringify({
         model: MODEL,
         messages: [
-          { role: "system", content: "You are a careful, neutral news researcher. Return exactly the JSON requested." },
+          { role: "system", content: "You are a careful, neutral news researcher. Return only the compact JSON requested." },
           { role: "user", content: prompt }
         ],
         tools: [{ type: "browser_search" }],
         tool_choice: "required",
         temperature: 0.2,
-        max_completion_tokens: 5000
+        max_completion_tokens: 2500
       })
     });
 
-    const data = await response.json();
+    const raw = await response.text();
+    let data;
+    try { data = JSON.parse(raw); }
+    catch { throw Object.assign(new Error("Groq returned an unexpected response. Please try again later."), { status: 502 }); }
+
     if (!response.ok) {
       const message = data?.error?.message || "Groq could not complete the request.";
-      return res.status(response.status === 429 ? 429 : 502).json({ error: message });
+      throw Object.assign(new Error(message), { status: response.status === 429 ? 429 : 502 });
     }
 
     const message = data?.choices?.[0]?.message;
     const parsed = parseJson(message?.content || "");
     if (!parsed || !Array.isArray(parsed.articles)) {
-      return res.status(502).json({ error: "The news response could not be formatted. Please refresh." });
+      throw Object.assign(new Error("The news response could not be formatted. Please refresh."), { status: 502 });
     }
 
     const categories = ["World", "India", "Technology", "Science", "Sports", "Business", "Entertainment"];
     const articles = parsed.articles
       .filter(a => a && typeof a.title === "string" && typeof a.summary === "string"
         && typeof a.url === "string" && /^https:\/\//i.test(a.url))
-      .slice(0, 15)
+      .slice(0, 8)
       .map((a, i) => ({
         id: `${Date.now()}-${i}`,
         title: a.title.slice(0, 220),
-        summary: a.summary.slice(0, 700),
+        summary: a.summary.slice(0, 450),
         category: categories.includes(a.category) ? a.category : "World",
         source: String(a.source || "Source").slice(0, 90),
         url: a.url,
@@ -122,15 +166,28 @@ Use 8-12 distinct stories if reliable results allow. Allowed categories: World, 
         importance: a.importance === "top" ? "top" : "normal"
       }));
 
-    res.json({
+    return {
       headline: String(parsed.headline || "Your news briefing").slice(0, 160),
       updated: String(parsed.updated || new Date().toLocaleString()).slice(0, 100),
       articles,
       mode: date ? "historical" : query ? "search" : "latest"
-    });
+    };
+  })();
+
+  inFlight.set(key, task);
+  try {
+    const result = await task;
+    const ttl = query || date ? SEARCH_CACHE_TTL : CACHE_TTL;
+    newsCache.set(key, { data: result, expiresAt: Date.now() + ttl, staleUntil: Date.now() + STALE_TTL });
+    return res.json({ ...result, cached: false, stale: false });
   } catch (err) {
     console.error("News request failed:", err.message);
-    res.status(500).json({ error: "Could not reach Groq. Check the server connection and try again." });
+    if (cached && cached.staleUntil > Date.now()) {
+      return sendCached(res, cached, false);
+    }
+    return res.status(err.status || 502).json({ error: err.message || "Could not reach Groq. Check the server connection and try again." });
+  } finally {
+    inFlight.delete(key);
   }
 }
 
