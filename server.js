@@ -53,8 +53,8 @@ function parseJson(text) {
   return null;
 }
 
-function cacheKey({ query, date, category }) {
-  return [query.toLowerCase(), date, category.toLowerCase()].join("|");
+function cacheKey({ query, date, category, exclude = "" }) {
+  return [query.toLowerCase(), date, category.toLowerCase(), exclude].join("|");
 }
 
 function sendCached(res, entry, cached = true) {
@@ -63,7 +63,12 @@ function sendCached(res, entry, cached = true) {
 }
 
 app.get("/api/news", limitRequests, (req, res) =>
-  getNews({ query: "", date: "", category: "all" }, res));
+  getNews({ query: "", date: "", category: "all", exclude: "" }, res));
+
+app.get("/api/more", limitRequests, (req, res) => {
+  const exclude = String(req.query.exclude || "").slice(0, 1800);
+  return getNews({ query: "Find additional recent stories that are different from the stories already shown", date: "", category: "all", exclude }, res);
+});
 
 app.get("/api/search", limitRequests, (req, res) => {
   const query = String(req.query.q || "").slice(0, 180).trim();
@@ -73,7 +78,7 @@ app.get("/api/search", limitRequests, (req, res) => {
   return getNews({ query, date, category }, res);
 });
 
-async function getNews({ query, date, category }, res) {
+async function getNews({ query, date, category, exclude = "" }, res) {
   const request = { query, date, category };
   const key = cacheKey(request);
   const now = Date.now();
@@ -124,6 +129,9 @@ async function getNews({ query, date, category }, res) {
     const categoryPrompt = category !== "all"
       ? `Prioritize the ${category} category.`
       : "Cover World, India, Technology, Science, Sports, Business, and Entertainment.";
+    const excludePrompt = exclude
+      ? `Do NOT repeat or rephrase these already displayed headlines; find different stories: ${exclude}`
+      : "";
 
     const prompt = `You are NEWSVERSE's neutral news research assistant. Use browser search to find real, current reporting from credible publishers. ${when} ${topic} ${categoryPrompt}
 
