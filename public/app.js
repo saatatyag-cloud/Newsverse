@@ -69,11 +69,84 @@ function makeCard(a, index) {
   link.href = a.url;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.textContent = "Read source ↗";
-  foot.append(source, link);
-  card.append(meta, title, summary, foot);
+  link.textContent = "Original source ↗";
+  const readMore = document.createElement("button");
+  readMore.className = "read-more";
+  readMore.type = "button";
+  readMore.textContent = "Read more +";
+  const details = document.createElement("div");
+  details.className = "story-details";
+  details.hidden = true;
+  readMore.addEventListener("click", () => expandStory(a, details, readMore));
+  foot.append(source, readMore, link);
+  card.append(meta, title, summary, foot, details);
   return card;
 }
+
+async function expandStory(article, panel, button) {
+  if (!panel.hidden) {
+    panel.hidden = true;
+    button.textContent = "Read more +";
+    return;
+  }
+  if (panel.dataset.loaded === "true") {
+    panel.hidden = false;
+    button.textContent = "Read less −";
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "Loading…";
+  panel.hidden = false;
+  panel.replaceChildren();
+  const loadingText = document.createElement("p");
+  loadingText.className = "detail-loading";
+  loadingText.textContent = "Researching this story and preparing a fuller explanation…";
+  panel.appendChild(loadingText);
+  try {
+    const params = new URLSearchParams({ title: article.title, source: article.source || "", url: article.url });
+    const response = await fetch(`/api/story?${params}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load the full story.");
+    panel.replaceChildren();
+    const label = document.createElement("div");
+    label.className = "detail-label";
+    label.textContent = "THE STORY, EXPLAINED";
+    panel.appendChild(label);
+    (data.paragraphs || []).forEach(text => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      panel.appendChild(p);
+    });
+    if (data.keyPoints && data.keyPoints.length) {
+      const sub = document.createElement("h4");
+      sub.textContent = "Key points";
+      panel.appendChild(sub);
+      const list = document.createElement("ul");
+      data.keyPoints.forEach(point => {
+        const li = document.createElement("li");
+        li.textContent = point;
+        list.appendChild(li);
+      });
+      panel.appendChild(list);
+    }
+    const note = document.createElement("small");
+    note.className = "detail-disclaimer";
+    note.textContent = "An AI-generated explanation based on available reporting, not the publisher’s full article. Use Original source to read the publisher’s report.";
+    panel.appendChild(note);
+    panel.dataset.loaded = "true";
+    button.textContent = "Read less −";
+  } catch (err) {
+    panel.replaceChildren();
+    const error = document.createElement("p");
+    error.className = "detail-error";
+    error.textContent = err.message || "Could not load this story.";
+    panel.appendChild(error);
+    button.textContent = "Try again";
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function render() {
   statusBox.hidden = true;
   const visible = category === "all" ? articles : articles.filter(a => a.category === category);
