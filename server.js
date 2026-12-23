@@ -22,7 +22,7 @@ let groqCooldownUntil = 0;
 function retryDelayMs(message, data) {
   const retryAfter = Number(data?.error?.retry_after || data?.retry_after);
   if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.min(retryAfter * 1000, 24 * 60 * 60 * 1000);
-  const match = String(message || "").match(/try again in\\s+(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?/i);
+  const match = String(message || "").match(/try again in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
   if (match) {
     const ms = ((Number(match[1] || 0) * 3600) + (Number(match[2] || 0) * 60) + Number(match[3] || 0)) * 1000;
     if (ms > 0) return Math.min(ms, 24 * 60 * 60 * 1000);
@@ -206,6 +206,14 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
     if (err.status === 429) groqCooldownUntil = Date.now() + (err.retryDelayMs || 60 * 1000);
     if (cached && cached.staleUntil > Date.now()) {
       return sendCached(res, cached, false);
+    }
+    if (err.status === 429) {
+      const waitSeconds = Math.max(1, Math.ceil((groqCooldownUntil - Date.now()) / 1000));
+      res.set("Retry-After", String(waitSeconds));
+      return res.status(429).json({
+        error: `NEWSVERSE has reached Groq's temporary usage limit. Your saved news will remain available when cached; please try again in about ${waitSeconds} seconds.`,
+        retryAfterSeconds: waitSeconds
+      });
     }
     return res.status(err.status || 502).json({ error: err.message || "Could not reach Groq. Check the server connection and try again." });
   } finally {
