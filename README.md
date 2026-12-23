@@ -14,7 +14,7 @@ A responsive news dashboard with AI-generated summaries and live web research us
 1. Install Node.js 18 or newer from https://nodejs.org/.
 2. Download this repository as a ZIP and extract it.
 3. Copy `.env.example` to `.env`.
-4. Open `.env` and set `GROQ_API_KEY` to your own private Groq key.
+4. Open `.env` and set `GROQ_API_KEY` to your own private Groq key. Optional additional keys can be set as `GROQ_API_KEY_2` through `GROQ_API_KEY_6`.
 5. Open Command Prompt in this folder and run:
 
    ```bash
@@ -25,7 +25,7 @@ A responsive news dashboard with AI-generated summaries and live web research us
 6. Open http://localhost:3000.
 
 ## Deploy
-This project includes `render.yaml` as a deployment blueprint for a Node web service. Connect the repository to a compatible Node hosting provider and add `GROQ_API_KEY` as a private environment variable. Do not commit `.env` or paste your key into HTML/JavaScript.
+This project includes `render.yaml` as a deployment blueprint for a Node web service. Connect the repository to Render and add `GROQ_API_KEY` as a private environment variable. Optional credentials can be added as `GROQ_API_KEY_2` through `GROQ_API_KEY_6`. NEWSVERSE tries another configured key only for authentication/permission failures; it does not switch keys after a 429 quota response because Groq limits are shared at the organisation level. Do not commit `.env` or paste keys into HTML/JavaScript.
 
 GitHub Pages alone cannot run this Node backend. A separate backend host is required for the live news feed.
 
