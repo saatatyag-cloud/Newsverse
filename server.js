@@ -16,6 +16,19 @@ const SEARCH_CACHE_TTL = 10 * 60 * 1000;
 const STALE_TTL = 24 * 60 * 60 * 1000;
 const inFlight = new Map();
 const recentRequests = new Map();
+// Pause all new Groq calls after a provider rate-limit response.
+let groqCooldownUntil = 0;
+
+function retryDelayMs(message, data) {
+  const retryAfter = Number(data?.error?.retry_after || data?.retry_after);
+  if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.min(retryAfter * 1000, 24 * 60 * 60 * 1000);
+  const match = String(message || "").match(/try again in\\s+(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+(?:\\.\\d+)?)s)?/i);
+  if (match) {
+    const ms = ((Number(match[1] || 0) * 3600) + (Number(match[2] || 0) * 60) + Number(match[3] || 0)) * 1000;
+    if (ms > 0) return Math.min(ms, 24 * 60 * 60 * 1000);
+  }
+  return 60 * 1000;
+}
 
 function limitRequests(req, res, next) {
   const ip = req.ip || "unknown";
@@ -68,6 +81,14 @@ async function getNews({ query, date, category }, res) {
 
   if (cached && cached.expiresAt > now) {
     return sendCached(res, cached, true);
+  }
+
+  // If Groq recently rate-limited this server, avoid repeating requests that cannot succeed.
+  if (groqCooldownUntil > now) {
+    const waitSeconds = Math.ceil((groqCooldownUntil - now) / 1000);
+    if (cached && cached.staleUntil > now) return sendCached(res, cached, false);
+    res.set("Retry-After", String(waitSeconds));
+    return res.status(429).json({ error: `Groq is temporarily rate-limited. Please try again in about ${Math.ceil(waitSeconds / 60)} minute(s).`, retryAfterSeconds: waitSeconds });
   }
 
   // If several visitors request the same briefing together, make one Groq call.
@@ -141,7 +162,7 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
 
     if (!response.ok) {
       const message = data?.error?.message || "Groq could not complete the request.";
-      throw Object.assign(new Error(message), { status: response.status === 429 ? 429 : 502 });
+      throw Object.assign(new Error(message), { status: response.status === 429 ? 429 : 502, retryDelayMs: response.status === 429 ? retryDelayMs(message, data) : 0 });
     }
 
     const message = data?.choices?.[0]?.message;
@@ -182,6 +203,7 @@ Return 6-8 distinct stories. Allowed categories: World, India, Technology, Scien
     return res.json({ ...result, cached: false, stale: false });
   } catch (err) {
     console.error("News request failed:", err.message);
+    if (err.status === 429) groqCooldownUntil = Date.now() + (err.retryDelayMs || 60 * 1000);
     if (cached && cached.staleUntil > Date.now()) {
       return sendCached(res, cached, false);
     }
