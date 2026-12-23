@@ -79,7 +79,7 @@ app.get("/api/search", limitRequests, (req, res) => {
 });
 
 async function getNews({ query, date, category, exclude = "" }, res) {
-  const request = { query, date, category };
+  const request = { query, date, category, exclude };
   const key = cacheKey(request);
   const now = Date.now();
   const cached = newsCache.get(key);
